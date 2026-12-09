@@ -1,4 +1,4 @@
-# tokenTrackSDK
+# TokenTrack SDK v0.1.0
 
 TokenTrack is a lightweight TypeScript SDK for developers and organizations who want to track AI-provider usage from their Node.js applications.
 
@@ -32,6 +32,11 @@ await operations.run('Answer customer', async () => {
 });
 console.log(await operations.getSummaries());
 ```
+
+Each summary includes usage from the operation and its descendants.
+`childOperationCount` counts immediate children. A token field stays unknown
+if any included event lacks that field. `getSummaries()` returns the first
+page of 20 summaries by default, ordered by start time, newest first.
 
 Memory storage is process-local and lasts until the process exits. To persist
 usage, use `new JsonFileStorage('./usage.json', { onCorruption })` as the shared
@@ -69,17 +74,23 @@ Cached tokens are part of inclusive input usage. Reasoning tokens are part of
 inclusive output usage. `calculateEstimatedCost` applies configured model rates
 to these subsets once and returns undefined when an input or output total
 is unknown. Estimates depend on the supplied pricing version and token rates.
-Provider-reported cost is stored separately when supplied and may include
-charges outside token pricing. The wrappers collect usage and request metadata.
-They do not persist API keys, prompts, or generated responses.
+The provider wrappers record usage and request metadata. To estimate a cost,
+call `calculateEstimatedCost(event.usage, pricing)` with your own rates.
+To persist it on an existing event, save an updated copy with the same event
+ID using `storage.saveUsageEvent`. The optional `cost.estimatedCost` and
+`cost.reportedCost` fields keep the estimate and the provider charge separate.
+Wrapper-generated events exclude API keys, prompts, and generated responses.
 
 ## OpenAI Chat Completions and Responses
+
+Use an initialized OpenAI client and the shared `usageTracker` from the Core example.
 
 ```ts
 import { OpenAIChatWrapper, OpenAIResponsesWrapper } from '@tokentrack/openai';
 
 const chat = new OpenAIChatWrapper({ client, usageTracker });
 const responses = new OpenAIResponsesWrapper({ client, usageTracker });
+const controller = new AbortController();
 const options = { signal: controller.signal };
 const reply = await chat.create(
   {
@@ -106,13 +117,15 @@ directly when you need `APIPromise` helpers such as `asResponse()` or
 `withResponse()`. Supported SDK versions are pinned in each provider package.
 Provider exceptions propagate. Wrapper storage failures are best effort.
 
-Chat enables `stream_options.include_usage`. It records the last usage chunk
-with empty choices after clean exhaustion, at most once per stream consumption.
+Chat enables `stream_options.include_usage`. An empty-choices chunk with usage
+becomes the candidate for tracking. A later chunk with choices clears it.
+After clean exhaustion, Chat attempts one write if the candidate has usable counts.
 Early cancellation, transport failure, or missing final usage yields no Chat
 usage event. Responses records the first terminal event with usable usage for
-each response ID, including `incomplete` and `failed`. This records billable
-usage even when a later transport error or cancellation follows the terminal
-event. The optional usage `status` represents the provider's terminal outcome.
+each response ID within a stream, including `incomplete` and `failed`. It
+attempts the write before yielding that terminal event. A later transport error
+or cancellation leaves an earlier successful write intact. The optional
+`UsageEvent.status` represents the provider's terminal outcome.
 Legacy records and providers without a recorded outcome may omit it.
 
 ## Anthropic Messages
